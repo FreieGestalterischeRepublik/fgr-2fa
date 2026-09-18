@@ -2,7 +2,7 @@
 /**
  * Plugin Name:  FGR 2FA
  * Description:  Zwei-Faktor-Authentifizierung für WordPress. Unterstützt TOTP (Authenticator-App), E-Mail-Code und Backup-Codes. Konfigurierbar nach Benutzerrolle.
- * Version:      1.0.15
+ * Version:      1.0.16
  * Author:       Freie Gestalterische Republik
  * Author URI:   https://fgr.design
  * License:      GPL-2.0-or-later
@@ -13,7 +13,7 @@
 
 defined( 'ABSPATH' ) || exit;
 
-define( 'FGR_2FA_VERSION', '1.0.15' );
+define( 'FGR_2FA_VERSION', '1.0.16' );
 define( 'FGR_2FA_DIR',     plugin_dir_path( __FILE__ ) );
 define( 'FGR_2FA_URL',     plugin_dir_url( __FILE__ ) );
 
@@ -25,6 +25,7 @@ $fgr_2fa_updater = YahnisElsts\PluginUpdateChecker\v5\PucFactory::buildUpdateChe
     'fgr-2fa'
 );
 $fgr_2fa_updater->setBranch( 'main' );
+$fgr_2fa_updater->getVcsApi()->enableReleaseAssets();
 
 require_once FGR_2FA_DIR . 'includes/class-fgr-2fa-auth.php';
 require_once FGR_2FA_DIR . 'includes/class-fgr-2fa-login.php';
