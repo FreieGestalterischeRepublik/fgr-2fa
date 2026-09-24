@@ -2,7 +2,7 @@
 /**
  * Plugin Name:  FGR 2FA
  * Description:  Zwei-Faktor-Authentifizierung für WordPress. Unterstützt TOTP (Authenticator-App), E-Mail-Code und Backup-Codes. Konfigurierbar nach Benutzerrolle.
- * Version:      1.0.16
+ * Version:      1.0.17
  * Author:       Freie Gestalterische Republik
  * Author URI:   https://fgr.design
  * License:      GPL-2.0-or-later
@@ -13,19 +13,26 @@
 
 defined( 'ABSPATH' ) || exit;
 
-define( 'FGR_2FA_VERSION', '1.0.16' );
+define( 'FGR_2FA_VERSION', '1.0.17' );
 define( 'FGR_2FA_DIR',     plugin_dir_path( __FILE__ ) );
 define( 'FGR_2FA_URL',     plugin_dir_url( __FILE__ ) );
 
-// Update-Checker: prüft GitHub auf neue Versionen
+// Update-Checker: fragt die zentrale FGR-Update-API ab (nicht direkt GitHub)
 require_once FGR_2FA_DIR . 'lib/plugin-update-checker/plugin-update-checker.php';
 $fgr_2fa_updater = YahnisElsts\PluginUpdateChecker\v5\PucFactory::buildUpdateChecker(
-    'https://github.com/FreieGestalterischeRepublik/fgr-2fa/',
+    'https://fgr-plugins-api.fgr.design/fgr-2fa.json',
     __FILE__,
     'fgr-2fa'
 );
-$fgr_2fa_updater->setBranch( 'main' );
-$fgr_2fa_updater->getVcsApi()->enableReleaseAssets();
+
+// Auto-Update: WordPress' täglicher Update-Cron installiert neue Versionen
+// dieses Plugins automatisch, kein manueller Klick auf jeder Seite nötig.
+add_filter( 'auto_update_plugin', function ( $update, $item ) {
+    if ( isset( $item->slug ) && $item->slug === 'fgr-2fa' ) {
+        return true;
+    }
+    return $update;
+}, 10, 2 );
 
 require_once FGR_2FA_DIR . 'includes/class-fgr-2fa-auth.php';
 require_once FGR_2FA_DIR . 'includes/class-fgr-2fa-login.php';
