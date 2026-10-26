@@ -81,7 +81,7 @@ class FGR_2FA_Login {
         $user_id = (int) get_transient( 'fgr_2fa_pending_' . $token );
 
         if ( ! $user_id || ! $token ) {
-            wp_safe_redirect( wp_login_url() );
+            wp_safe_redirect( self::is_interim() ? add_query_arg( 'interim-login', '1', wp_login_url() ) : wp_login_url() );
             exit;
         }
 
@@ -154,6 +154,13 @@ class FGR_2FA_Login {
             $user = get_user_by( 'id', $user_id );
             wp_set_auth_cookie( $user_id, false );
             do_action( 'wp_login', $user->user_login, $user );
+
+            // Kleines Login-Fenster: Erfolgsseite wie WordPress statt Redirect,
+            // sonst lädt das Backend im Fenster und es schließt sich nicht.
+            if ( self::is_interim() ) {
+                $this->render_interim_success();
+            }
+
             wp_safe_redirect( $redir );
             exit;
         }
@@ -176,6 +183,13 @@ class FGR_2FA_Login {
             ? '<p class="message">Ein 6-stelliger Code wurde an deine E-Mail-Adresse gesendet.</p>'
             : '<p class="message">Gib den aktuellen Code aus deiner Authenticator-App ein.</p>';
 
+        // login_init läuft vor wp-login.php's eigener Zuweisung von $interim_login
+        if ( self::is_interim() ) {
+            global $interim_login;
+            $interim_login = true;
+        }
+        $login_url = self::is_interim() ? add_query_arg( 'interim-login', '1', wp_login_url() ) : wp_login_url();
+
         login_header( 'Zwei-Faktor-Authentifizierung', $message, $wp_error );
         ?>
 
@@ -195,6 +209,9 @@ class FGR_2FA_Login {
             <input type="hidden" name="action"      value="fgr_2fa">
             <input type="hidden" name="fgr_token"   value="<?php echo esc_attr( $token ); ?>">
             <input type="hidden" name="redirect_to" value="<?php echo esc_attr( $redir ); ?>">
+            <?php if ( self::is_interim() ) : ?>
+            <input type="hidden" name="interim-login" value="1">
+            <?php endif; ?>
             <?php wp_nonce_field( 'fgr_2fa_verify_' . $token, 'fgr_2fa_nonce' ); ?>
 
             <p class="submit">
@@ -205,17 +222,20 @@ class FGR_2FA_Login {
 
         <p id="nav">
             <?php if ( $method === 'email' ) : ?>
-            <form method="post" action="<?php echo esc_url( wp_login_url() ); ?>" style="display:inline">
+            <form method="post" action="<?php echo esc_url( $login_url ); ?>" style="display:inline">
                 <input type="hidden" name="action"          value="fgr_2fa">
                 <input type="hidden" name="fgr_token"       value="<?php echo esc_attr( $token ); ?>">
                 <input type="hidden" name="redirect_to"     value="<?php echo esc_attr( $redir ); ?>">
                 <input type="hidden" name="fgr_2fa_resend"  value="1">
+                <?php if ( self::is_interim() ) : ?>
+                <input type="hidden" name="interim-login"   value="1">
+                <?php endif; ?>
                 <?php wp_nonce_field( 'fgr_2fa_resend_' . $token, 'fgr_2fa_resend_nonce' ); ?>
                 <button type="submit" class="fgr-2fa-link-button">Neuen Code senden</button>
             </form>
             &nbsp;|&nbsp;
             <?php endif; ?>
-            <a href="<?php echo esc_url( wp_login_url() ); ?>">← Zurück zur Anmeldung</a>
+            <a href="<?php echo esc_url( $login_url ); ?>">← Zurück zur Anmeldung</a>
         </p>
         <style>
         .fgr-2fa-link-button{background:none;border:none;padding:0;margin:0;color:#2271b1;text-decoration:underline;cursor:pointer;font-size:13px;font-family:inherit;vertical-align:baseline}
@@ -259,6 +279,35 @@ class FGR_2FA_Login {
         </script>
         <?php
         login_footer();
+        exit;
+    }
+
+    // =========================================================
+    // Kleines Login-Fenster (abgelaufene Sitzung im Backend)
+    // =========================================================
+
+    private static function is_interim(): bool {
+        return isset( $_REQUEST['interim-login'] );
+    }
+
+    /**
+     * Erfolgsseite wie in wp-login.php: Die Klasse "interim-login-success" am body
+     * ist das Signal für wp-auth-check.js, das Fenster zu schließen.
+     */
+    private function render_interim_success(): void {
+        global $interim_login;
+        $interim_login = 'success';
+
+        nocache_headers();
+        login_header( '', '<p class="message">' . __( 'You have logged in successfully.' ) . '</p>' );
+        ?>
+        </div>
+        <?php
+        /** This action is documented in wp-login.php */
+        do_action( 'login_footer' );
+        ?>
+        </body></html>
+        <?php
         exit;
     }
 
