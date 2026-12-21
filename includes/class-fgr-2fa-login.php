@@ -196,11 +196,13 @@ class FGR_2FA_Login {
         <form name="fgr2fa" id="loginform" action="" method="post">
             <p>
                 <label for="fgr_2fa_code">Sicherheitscode</label>
+                <span class="fgr-2fa-code-wrap">
                 <input type="text" id="fgr_2fa_code" name="fgr_2fa_code"
                        class="input" size="20" autofocus
                        inputmode="numeric" autocomplete="one-time-code"
                        maxlength="9" value=""
                        style="text-align:center;font-size:22px;letter-spacing:8px;font-family:monospace">
+                </span>
             </p>
             <p style="text-align:right;margin-top:-6px">
                 <a href="#" id="fgr-backup-toggle" style="font-size:12px">Backup-Code verwenden</a>
@@ -240,6 +242,11 @@ class FGR_2FA_Login {
         <style>
         .fgr-2fa-link-button{background:none;border:none;padding:0;margin:0;color:#2271b1;text-decoration:underline;cursor:pointer;font-size:13px;font-family:inherit;vertical-align:baseline}
         .fgr-2fa-link-button:hover{color:#135e96}
+        .fgr-2fa-code-wrap{display:block;position:relative;margin-bottom:16px}
+        .login form .fgr-2fa-code-wrap .input{margin:0}
+        .login form.fgr-2fa-busy .fgr-2fa-code-wrap .input{color:#a7aaad;background:#f6f7f7;border-color:#dcdcde;box-shadow:none;cursor:default;caret-color:transparent}
+        .fgr-2fa-busy .fgr-2fa-code-wrap::after{content:"";position:absolute;top:50%;left:calc(50% + 76px);width:16px;height:16px;margin-top:-8px;box-sizing:border-box;border:2px solid #dcdcde;border-top-color:#2271b1;border-radius:50%;animation:fgr-2fa-spin .7s linear infinite}
+        @keyframes fgr-2fa-spin{to{transform:rotate(360deg)}}
         </style>
 
         <script>
@@ -259,7 +266,9 @@ class FGR_2FA_Login {
 
             code.addEventListener( 'input', function () {
                 if ( sent || code.dataset.backup === '1' ) return;
-                if ( /^\d{6}$/.test( code.value.replace( /\s/g, '' ) ) ) {
+                var digits = code.value.replace( /\s/g, '' );
+                if ( /^\d{6}$/.test( digits ) ) {
+                    code.value = digits;
                     // click() statt form.submit(): nur so wird der Name des Buttons mitgesendet
                     button.click();
                 }
@@ -268,9 +277,17 @@ class FGR_2FA_Login {
             // Codes gelten nur einmal – zweites Absenden (z. B. zusätzlich Enter) verhindern
             form.addEventListener( 'submit', function ( e ) {
                 if ( sent ) { e.preventDefault(); return; }
-                sent = true;
+                setBusy( true );
             } );
-            window.addEventListener( 'pageshow', function () { sent = false; } );
+            window.addEventListener( 'pageshow', function () { setBusy( false ); } );
+
+            // Code ausgrauen und Loader zeigen. readOnly statt disabled: sonst würde der Code nicht mitgesendet.
+            function setBusy( busy ) {
+                sent          = busy;
+                code.readOnly = busy;
+                form.classList.toggle( 'fgr-2fa-busy', busy );
+                form.setAttribute( 'aria-busy', busy ? 'true' : 'false' );
+            }
 
             document.getElementById( 'fgr-backup-toggle' ).addEventListener( 'click', function ( e ) {
                 e.preventDefault();
