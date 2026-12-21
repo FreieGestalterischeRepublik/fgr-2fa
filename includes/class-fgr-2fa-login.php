@@ -250,6 +250,28 @@ class FGR_2FA_Login {
                 if ( el ) { el.focus(); el.select(); }
             }, 300 );
 
+            // Automatisch absenden, sobald 6 Ziffern im Feld stehen (getippt, eingefügt oder Autofill).
+            // Bindestriche werden bewusst nicht entfernt: "1234-56" ist ein angefangener Backup-Code.
+            var form   = document.getElementById( 'loginform' );
+            var code   = document.getElementById( 'fgr_2fa_code' );
+            var button = form.querySelector( '[name="fgr_2fa_submit"]' );
+            var sent   = false;
+
+            code.addEventListener( 'input', function () {
+                if ( sent || code.dataset.backup === '1' ) return;
+                if ( /^\d{6}$/.test( code.value.replace( /\s/g, '' ) ) ) {
+                    // click() statt form.submit(): nur so wird der Name des Buttons mitgesendet
+                    button.click();
+                }
+            } );
+
+            // Codes gelten nur einmal – zweites Absenden (z. B. zusätzlich Enter) verhindern
+            form.addEventListener( 'submit', function ( e ) {
+                if ( sent ) { e.preventDefault(); return; }
+                sent = true;
+            } );
+            window.addEventListener( 'pageshow', function () { sent = false; } );
+
             document.getElementById( 'fgr-backup-toggle' ).addEventListener( 'click', function ( e ) {
                 e.preventDefault();
                 var inp   = document.getElementById( 'fgr_2fa_code' );
@@ -266,7 +288,7 @@ class FGR_2FA_Login {
                 } else {
                     inp.dataset.backup      = '0';
                     inp.inputMode           = 'numeric';
-                    inp.maxLength           = 6;
+                    inp.maxLength           = 9;
                     inp.style.letterSpacing = '8px';
                     inp.placeholder         = '';
                     inp.value               = '';
