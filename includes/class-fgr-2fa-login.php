@@ -5,9 +5,15 @@ defined( 'ABSPATH' ) || exit;
  * Steuert den 2FA-Login-Ablauf.
  *
  * Ablauf:
- * 1. login_init (Prio 1) fängt den Login-POST früh ab
- * 2. Passwort korrekt + 2FA nötig → Formular direkt als POST-Antwort (kein Redirect!)
- * 3. User gibt Code ein → POST auf dieselbe URL → Code prüfen → einloggen
+ * 1. WordPress prüft Benutzername und Passwort (Filter "authenticate")
+ * 2. Ganz am Ende dieses Filters: Anmeldung gültig + 2FA nötig → hier geht es nur mit Code weiter.
+ *    - wp-login.php: Code-Formular direkt als POST-Antwort (kein Redirect!)
+ *    - andere Login-Formulare (z. B. WooCommerce „Mein Konto“): Weitergabe an das Code-Formular
+ *    - XML-RPC, REST, AJAX: Ablehnung (Anwendungspasswörter funktionieren weiter)
+ * 3. User gibt Code ein → POST auf wp-login.php (login_init) → Code prüfen → einloggen
+ *
+ * Bewusst am "authenticate"-Filter und nicht an login_init: Durch ihn läuft jede Anmeldung mit
+ * Passwort, egal über welche URL, mit welchen Parametern oder über welches Formular.
  *
  * Kein Redirect bedeutet: Browser wertet die Seite als Nutzeraktion →
  * Fokus ist echt → Paste funktioniert ohne extra Mausklick.
@@ -15,57 +21,122 @@ defined( 'ABSPATH' ) || exit;
 class FGR_2FA_Login {
 
     public function __construct() {
+        add_filter( 'authenticate', [ $this, 'require_code' ], PHP_INT_MAX, 3 );
         add_action( 'login_init',  [ $this, 'handle_login_init' ], 1 );
         add_action( 'admin_init',  [ $this, 'enforce_setup' ] );
     }
 
     // =========================================================
-    // Zentraler Einstiegspunkt in login_init
+    // Nach der Passwort-Prüfung: Code verlangen
     // =========================================================
 
-    public function handle_login_init(): void {
-        $action = $_REQUEST['action'] ?? 'login';
+    /**
+     * Letzter Filter in wp_authenticate(). Gibt den Benutzer nur zurück, wenn kein Code nötig ist.
+     *
+     * @param null|WP_User|WP_Error $user
+     * @param string                $username
+     * @param string                $password
+     * @return null|WP_User|WP_Error
+     */
+    public function require_code( $user, $username = '', $password = '' ) {
+        if ( ! $user instanceof WP_User )                                        return $user; // Anmeldung ohnehin abgelehnt
+        if ( ( defined( 'WP_CLI' ) && WP_CLI ) || wp_doing_cron() )               return $user;
+        if ( '' === (string) $username && '' === (string) $password )            return $user; // Bestehende Sitzung (Cookie), kein Passwort-Login
+        if ( ! self::requires_2fa( $user ) )                                     return $user; // Keine 2FA für diese Rolle
+        if ( ! FGR_2FA_Auth::is_enabled( $user->ID ) )                           return $user; // 2FA noch nicht eingerichtet
 
-        // 2FA-Code-Übermittlung oder Formular-Anzeige
-        if ( $action === 'fgr_2fa' ) {
-            $this->handle_2fa_page();
-            return;
+        // Schnittstellen können kein Code-Formular anzeigen. Passt das Konto-Passwort nicht, wurde
+        // anders angemeldet (z. B. Anwendungspasswort) – das ist für Schnittstellen vorgesehen.
+        if ( ( defined( 'XMLRPC_REQUEST' ) && XMLRPC_REQUEST ) || ( defined( 'REST_REQUEST' ) && REST_REQUEST ) ) {
+            return wp_check_password( (string) $password, $user->user_pass, $user->ID ) ? self::code_required_error() : $user;
         }
 
-        // Login-Formular abschicken
-        if ( $action !== 'login' || ! isset( $_POST['log'], $_POST['pwd'] ) ) {
-            return;
+        $on_login_page = did_action( 'login_init' ) && function_exists( 'login_header' );
+        if ( ! $on_login_page && ( self::is_ajax() || headers_sent() || ! did_action( 'wp_authenticate' ) ) ) {
+            // AJAX-Login oder Code, der nur das Passwort prüft (wp_authenticate() ohne wp_signon())
+            return self::code_required_error();
         }
 
-        $raw_username = sanitize_user( wp_unslash( $_POST['log'] ) );
-        $password     = wp_unslash( $_POST['pwd'] );
-
-        // Benutzer per Login-Name oder E-Mail suchen (ohne Passwort-Prüfung)
-        $user = get_user_by( 'login', $raw_username )
-             ?: get_user_by( 'email', $raw_username );
-
-        if ( ! $user )                                      return; // Unbekannter Nutzer → WP normal
-        if ( ! self::requires_2fa( $user ) )                return; // Keine 2FA für diese Rolle
-        if ( ! FGR_2FA_Auth::is_enabled( $user->ID ) )     return; // 2FA noch nicht eingerichtet
-
-        // Passwort direkt prüfen – vermeidet doppelte Auth-Hook-Aufrufe
-        if ( ! wp_check_password( $password, $user->user_pass, $user->ID ) ) {
-            return; // Falsches Passwort → WordPress zeigt Fehlermeldung normal
-        }
-
-        // Alles OK → 2FA-Formular DIREKT als POST-Antwort rendern (kein Redirect!)
         $token = bin2hex( random_bytes( 16 ) );
         set_transient( 'fgr_2fa_pending_' . $token, $user->ID, 600 );
 
         $method = FGR_2FA_Auth::get_method( $user->ID );
-        $redir  = esc_url_raw( $_POST['redirect_to'] ?? admin_url() );
-
         if ( $method === 'email' ) {
             FGR_2FA_Auth::email_send_code( $user->ID );
         }
 
-        $this->render_form( $user->ID, $token, $method, $redir, '' );
-        // render_form ruft exit auf – WordPress-Login läuft nicht weiter
+        if ( $on_login_page ) {
+            // Formular DIREKT als POST-Antwort rendern (kein Redirect!), ruft exit auf
+            $redir = isset( $_REQUEST['redirect_to'] ) && is_string( $_REQUEST['redirect_to'] )
+                ? esc_url_raw( wp_unslash( $_REQUEST['redirect_to'] ) )
+                : '';
+            $this->render_form( $user->ID, $token, $method, $redir ?: admin_url(), '' );
+        }
+
+        $this->render_handoff( $token );
+    }
+
+    private static function is_ajax(): bool {
+        return wp_doing_ajax() || wp_is_json_request()
+            || 'xmlhttprequest' === strtolower( (string) ( $_SERVER['HTTP_X_REQUESTED_WITH'] ?? '' ) );
+    }
+
+    private static function code_required_error(): WP_Error {
+        return new WP_Error(
+            'fgr_2fa_required',
+            sprintf(
+                'Für dieses Konto ist die Zwei-Faktor-Anmeldung aktiv. Bitte melde dich über die <a href="%s">Anmeldeseite</a> an.',
+                esc_url( wp_login_url() )
+            )
+        );
+    }
+
+    /**
+     * Anmeldung über ein anderes Formular als wp-login.php: an das Code-Formular weitergeben.
+     * Per POST, damit der Token nicht in Browser-Verlauf und Logs landet. Danach geht es zurück
+     * zu der Seite, von der die Anmeldung kam.
+     */
+    private function render_handoff( string $token ): void {
+        $back = '';
+        foreach ( [ 'redirect', 'redirect_to' ] as $key ) { // "redirect" = WooCommerce
+            if ( ! $back && isset( $_POST[ $key ] ) && is_string( $_POST[ $key ] ) ) {
+                $back = esc_url_raw( wp_unslash( $_POST[ $key ] ) );
+            }
+        }
+        $back = wp_validate_redirect( $back ?: (string) wp_get_raw_referer(), home_url( '/' ) );
+
+        nocache_headers();
+        header( 'Content-Type: text/html; charset=' . get_option( 'blog_charset' ) );
+        ?><!doctype html>
+<html lang="de">
+<head>
+<meta charset="<?php echo esc_attr( get_option( 'blog_charset' ) ); ?>">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Zwei-Faktor-Authentifizierung</title>
+</head>
+<body style="font-family:system-ui,sans-serif;text-align:center;padding:60px 20px">
+<form id="fgr2fa" method="post" action="<?php echo esc_url( wp_login_url() ); ?>">
+    <input type="hidden" name="action"      value="fgr_2fa">
+    <input type="hidden" name="fgr_token"   value="<?php echo esc_attr( $token ); ?>">
+    <input type="hidden" name="redirect_to" value="<?php echo esc_attr( $back ); ?>">
+    <p>Für dieses Konto ist die Zwei-Faktor-Anmeldung aktiv.</p>
+    <button type="submit">Weiter zur Code-Eingabe</button>
+</form>
+<script>document.getElementById( 'fgr2fa' ).submit();</script>
+</body>
+</html><?php
+        exit;
+    }
+
+    // =========================================================
+    // Code-Formular (POST auf wp-login.php mit action=fgr_2fa)
+    // =========================================================
+
+    public function handle_login_init(): void {
+        if ( 'fgr_2fa' === ( $_REQUEST['action'] ?? '' ) ) {
+            $this->handle_2fa_page();
+        }
     }
 
     // =========================================================
